@@ -1,0 +1,66 @@
+// Jenkinsfile for GitLab MR Code Review
+// 当 MR 创建或更新时自动触发代码审查
+
+@Library('openclaw-shared-lib@main') _
+
+pipeline {
+    agent {
+        label 'windows'
+    }
+    
+    environment {
+        GITLAB_TOKEN = credentials('gitlab-api-token')
+    }
+    
+    stages {
+        stage('Code Review') {
+            steps {
+                script {
+                    // 从 GitLab Webhook 获取 MR 信息
+                    def mrIid = env.MR_IID ?: env.gitlabMergeRequestIid ?: ''
+                    def projectPath = env.MR_PROJECT ?: env.gitlabSourceRepoHttpUrl?.replace('https://gitlab.example.com/', '')?.replace('.git', '') ?: '' [已脱敏]
+                    
+                    if (!mrIid || !projectPath) {
+                        echo "未检测到 MR 信息，跳过审查"
+                        return
+                    }
+                    
+                    echo "=== 开始代码审查 ==="
+                    echo "项目: ${projectPath}"
+                    echo "MR: !${mrIid}"
+                    
+                    // 调用 Code Reviewer 脚本
+                    def scriptPath = "C:\\Users\\amotyer\\.openclaw\\skills\\gitlab-code-reviewer\\scripts\\code_review.py"
+                    def result = bat(
+                        script: "python \"${scriptPath}\" --mr-url https://gitlab.example.com/${projectPath}/-/merge_requests/${mrIid}", [已脱敏]
+                        returnStdout: true
+                    ).trim()
+                    
+                    echo "审查结果:\n${result}"
+                    
+                    // 解析结果
+                    try {
+                        def jsonResult = readJSON(text: result)
+                        def approved = jsonResult.approved ?: false
+                        def score = jsonResult.score ?: 0
+                        
+                        if (!approved) {
+                            currentBuild.result = 'UNSTABLE'
+                            echo "代码审查未通过 (得分: ${score}/10)，构建标记为 UNSTABLE"
+                        } else {
+                            echo "代码审查通过 (得分: ${score}/10)"
+                        }
+                    } catch (Exception e) {
+                        echo "解析审查结果失败: ${e.message}"
+                    }
+                }
+            }
+        }
+    }
+    
+    post {
+        always {
+            cleanWs()
+        }
+    }
+}

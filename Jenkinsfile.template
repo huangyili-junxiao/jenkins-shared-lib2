@@ -1,0 +1,125 @@
+@Library('openclaw-lib@main') _
+
+// ================================================
+// TopView FOG CI Jenkinsfile (Hermes 版本)
+// 
+// 变更记录:
+//   - 2025-04-20: 创建项目
+//   - 2025-04-22: 迁移 OpenClaw → Hermes FOG (x.x.x.x:8000) [已脱敏]
+//   - 添加 70% 单元测试覆盖率红线
+//   - 2026-04-25: 修复 fogNotify → notifyFOG (方法名不匹配导致构建失败)
+// ================================================
+
+pipeline {
+    agent any
+
+    stages {
+        stage('检出目标仓库') {
+            steps {
+                script {
+                    def repoUrl = params.GITLAB_REPO_URL ?: env.GITLAB_REPO_URL
+                    def branch = params.GITLAB_BRANCH ?: env.GITLAB_BRANCH ?: 'main'
+                    def commit = params.GITLAB_COMMIT ?: env.GITLAB_COMMIT
+                    
+                    if (!repoUrl) {
+                        error "缺少 GITLAB_REPO_URL 参数"
+                    }
+                    
+                    echo "检出: ${repoUrl}@${branch}"
+                    
+                    checkout([
+                        $class: 'GitSCM',
+                        branches: [[name: "*/${branch}"]],
+                        extensions: [
+                            [$class: 'CleanBeforeCheckout'],
+                            [$class: 'CloneOption', depth: 1, noTags: true, shallow: true]
+                        ],
+                        userRemoteConfigs: [[
+                            url: repoUrl,
+                            credentialsId: 'gitlab-token'
+                        ]]
+                    ])
+                    
+                    env.GIT_REPO_URL = repoUrl
+                    env.GIT_BRANCH = branch
+                    env.GIT_COMMIT = commit ?: sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                }
+            }
+        }
+        
+        stage('编译构建') {
+            steps {
+                script {
+                    if (fileExists('pom.xml')) {
+                        sh 'mvn clean compile -DskipTests'
+                    } else if (fileExists('build.gradle') || fileExists('build.gradle.kts')) {
+                        sh './gradlew build -x test'
+                    } else if (fileExists('package.json')) {
+                        sh 'npm ci && npm run build'
+                    } else if (fileExists('requirements.txt')) {
+                        sh 'pip install -r requirements.txt'
+                    } else {
+                        echo '未识别技术栈，跳过编译'
+                    }
+                }
+            }
+        }
+        
+        stage('单元测试') {
+            steps {
+                script {
+                    // 技术栈检测
+                    if (fileExists('pom.xml')) {
+                        sh 'mvn test'
+                        // 覆盖率验证
+                        def jacocoFile = 'target/site/jacoco/index.html'
+                        if (fileExists(jacocoFile)) {
+                            def coverage = sh(script: "grep -o 'Total[^%]*%' ${jacocoFile} | head -1 | grep -o '[0-9]*' | head -1 || echo '0'", returnStdout: true).trim()
+                            echo "代码覆盖率: ${coverage}% (红线: 70%)"
+                            if (coverage.toInteger() < 70) {
+                                error "❌ 覆盖率不达标: ${coverage}% < 70%"
+                            }
+                            echo "✅ 覆盖率达标"
+                        }
+                    } else if (fileExists('build.gradle')) {
+                        sh './gradlew test'
+                    } else if (fileExists('package.json')) {
+                        sh 'npm test'
+                    } else {
+                        echo '未识别测试框架'
+                    }
+                }
+            }
+        }
+        
+        stage('SonarQube 扫描') {
+            steps {
+                sonarScan(env.JOB_NAME + '-' + env.BUILD_NUMBER)
+            }
+        }
+        
+        stage('FOG AI 代码审查') {
+            steps {
+                script {
+                    def projectId = params.GITLAB_PROJECT_ID ?: env.GITLAB_PROJECT_ID
+                    def mrIid = params.GITLAB_MR_IID ?: env.GITLAB_MR_IID
+                    def mode = mrIid ? 'mr' : 'push'
+                    
+                    if (projectId) {
+                        // fogReview() 已废弃，FOG v3.0 使用 Webhook 驱动审查
+                        // GitLab Push/MR Webhook → FOG Gateway → AI 审查
+                        echo "[FOG] AI 审查由 GitLab Webhook 触发，详见 http://x.x.x.x:8000/webhook/gitlab [已脱敏]"
+                    } else {
+                        echo '[WARN] GITLAB_PROJECT_ID 未设置，跳过 FOG 审查'
+                    }
+                }
+            }
+        }
+    }
+    
+    post {
+        always {
+            notifyFOG()
+        }
+    }
+}

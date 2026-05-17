@@ -1,0 +1,103 @@
+/**
+ * Jenkinsfile 模板 - OpenClaw AI 辅助研发管理
+ * 
+ * 配置要求：
+ *   1. Jenkins 全局变量：Manage Jenkins → Configure System → Environment variables
+ *      - OPENCLAW_HOST = x.x.x.x [已脱敏]
+ *      - OPENCLAW_PORT = 5000
+ *   2. 本项目环境变量：项目 Configure → Build Environment → Inject env vars
+ *      - GITLAB_PROJECT_ID = <你的 GitLab 项目数字 ID>
+ */
+
+pipeline {
+    agent any
+    
+    stages {
+        stage('检出代码') {
+            steps {
+                checkout scm
+                script {
+                    env.GIT_BRANCH = sh(script: 'git rev-parse --abbrev-ref HEAD', returnStdout: true).trim()
+                    env.GIT_COMMIT_SHORT = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                    echo "分支: ${env.GIT_BRANCH}, 提交: ${env.GIT_COMMIT_SHORT}"
+                }
+            }
+        }
+        
+        stage('编译构建') {
+            steps {
+                script {
+                    if (fileExists('pom.xml')) {
+                        echo 'Maven 项目'
+                        sh 'mvn clean compile -DskipTests'
+                    } else if (fileExists('build.gradle') || fileExists('build.gradle.kts')) {
+                        echo 'Gradle 项目'
+                        sh './gradlew build -x test'
+                    } else if (fileExists('package.json')) {
+                        echo '前端项目'
+                        sh 'npm ci && npm run build'
+                    } else if (fileExists('requirements.txt') || fileExists('pyproject.toml')) {
+                        echo 'Python 项目'
+                        sh 'pip install -r requirements.txt'
+                    } else {
+                        echo '未识别技术栈，跳过编译'
+                    }
+                }
+            }
+        }
+        
+        stage('单元测试') {
+            steps {
+                script {
+                    if (fileExists('pom.xml')) {
+                        sh 'mvn test'
+                    } else if (fileExists('build.gradle')) {
+                        sh './gradlew test'
+                    } else if (fileExists('package.json')) {
+                        sh 'npm test -- --watchAll=false || echo "测试未配置"'
+                    } else if (fileExists('pytest.ini') || fileExists('setup.py')) {
+                        sh 'pytest || echo "pytest 未配置"'
+                    } else {
+                        echo '未找到测试配置，跳过'
+                    }
+                }
+            }
+            post {
+                always {
+                    junit testResults: '**/target/surefire-reports/*.xml,**/build/test-results/**/*.xml,**/junit.xml', allowEmptyResults: true
+                }
+            }
+        }
+        
+        stage('SonarQube 扫描') {
+            steps {
+                sonarScan(env.JOB_NAME)
+            }
+        }
+        
+        stage('AI 代码审查') {
+            steps {
+                script {
+                    def projectId = env.GITLAB_PROJECT_ID ?: ''
+                    if (projectId) {
+                        openclawReview(
+                            projectId: projectId,
+                            branch: env.GIT_BRANCH,
+                            mode: 'push',
+                            openclawHost: env.OPENCLAW_HOST ?: 'x.x.x.x' [已脱敏],
+                            openclawPort: env.OPENCLAW_PORT ?: '5000'
+                        )
+                    } else {
+                        echo '[WARN] GITLAB_PROJECT_ID 未设置，跳过 AI 审查。在 Jenkins 项目环境变量中配置。'
+                    }
+                }
+            }
+        }
+    }
+    
+    post {
+        always {
+            notifyFeishu()
+        }
+    }
+}

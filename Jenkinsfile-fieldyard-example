@@ -1,0 +1,62 @@
+pipeline {
+    agent any
+
+    tools {
+        maven 'Maven-3.8.6'
+        jdk 'JDK-11'
+    }
+
+    environment {
+        DOCKER_REGISTRY = 'x.x.x.x' [已脱敏]
+        DOCKER_IMAGE = 'fieldyard/main'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                git branch: 'main',
+                    url: 'https://gitlab.example.com/backend/backend-2024/fieldyard.git [已脱敏]',
+                    credentialsId: 'gitlab-credentials-id'
+            }
+        }
+
+        stage('Build & Test') {
+            steps {
+                sh 'mvn clean package -DskipTests'
+                sh 'mvn test'
+            }
+        }
+
+        stage('SonarQube Analysis') {
+            steps {
+                withSonarQubeEnv('MySonar') {
+                    sh 'mvn clean verify sonar:sonar -Dsonar.projectKey=fieldyard -Dsonar.sourceEncoding=UTF-8'
+                }
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                script {
+                    docker.withRegistry("https://${DOCKER_REGISTRY}", 'harbor-credentials-id') {
+                        def customImage = docker.build("${DOCKER_IMAGE}:${BUILD_ID}")
+                        customImage.push()
+                        customImage.push('latest')
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            cleanWs()
+        }
+        success {
+            echo '构建并推送成功'
+        }
+        failure {
+            echo '构建失败，请检查日志'
+        }
+    }
+}
